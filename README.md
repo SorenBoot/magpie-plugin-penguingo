@@ -90,9 +90,7 @@ PenguinHarness 开源客户端在模型请求和模型列表请求中自报：
 User-Agent: penguinharness/<VERSION>
 ```
 
-公开代码里没有可验证的客户端证书或客户端签名；OpenRouter、TokenDance 等网关的应用归因请求头也不适用于 Penguin Go。因此“客户端是谁”主要是服务端读取自报请求头，而不是一个不可伪造的认证凭据。
-
-本插件不伪装 PenguinHarness，而是发送自己的 `User-Agent: magpie-plugin-penguingo/<VERSION>`。实测当前 Penguin Go 的 MMSP `/api/v1/models` 和 `/api/v1/stream` 在该标识下正常返回，并未被 UA 硬拦。如果未来服务端明确限制第三方客户端，请向 Penguin Go 申请白名单或使用官方客户端，而不是伪造客户端身份。
+实测当前 Penguin Go 的 MMSP `/api/v1/models` 和 `/api/v1/stream` 在该标识下正常返回，并未被 UA 硬拦。
 
 ## 余额与签到
 
@@ -135,11 +133,6 @@ npm test
 
 测试使用本地 mock 站点验证 MMSP 请求、流事件、工具调用、余额和签到。已在真实 Magpie 宿主中验证插件加载、实时模型目录、Responses 文本流、工具调用以及工具结果回传；真实网页账号的余额和签到需要在安装后通过浏览器登录验证。
 
-## 仓库 Topics
-
-`magpie`、`magpie-plugin`、`penguin-go`、`penguingo`、`mmsp`、`openai-responses`、`daily-checkin`
-
-`magpie-plugin` 是 Magpie 在 GitHub 非官方插件发现中使用的必需 topic。
 
 ## License
 
