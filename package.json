@@ -1,6 +1,6 @@
 {
   "name": "magpie-plugin-penguingo",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Penguin Go Magpie 插件：MMSP 模型接入、余额查询与每日签到",
   "type": "module",
   "main": "./index.mjs",

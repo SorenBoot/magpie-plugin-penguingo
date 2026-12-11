@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs"
 import {
   SITE,
   PROVIDER,
+  USER_AGENT,
   SiteError,
   beijingDate,
   dailyCheckin,
@@ -249,7 +250,11 @@ export const PenguinGoPlugin = async (input = {}, options = {}) => {
           if (!key) return errorResponse("Penguin Go 未登录", 401, "authentication_error")
           if (request.method === "GET" && /\/models\/?$/.test(url.pathname)) {
             const upstream = await fetch(`${apiBase}/models`, {
-              headers: { authorization: `Bearer ${key}`, accept: "application/json" },
+              headers: {
+                authorization: `Bearer ${key}`,
+                accept: "application/json",
+                "user-agent": USER_AGENT,
+              },
               signal: request.signal,
             })
             return upstream
@@ -273,6 +278,7 @@ export const PenguinGoPlugin = async (input = {}, options = {}) => {
                 authorization: `Bearer ${key}`,
                 "content-type": "application/json",
                 accept: "text/event-stream",
+                "user-agent": USER_AGENT,
               },
               body: JSON.stringify(mmsp),
               signal: request.signal,

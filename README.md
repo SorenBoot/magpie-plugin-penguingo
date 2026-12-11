@@ -82,6 +82,18 @@ MMSP 转换使用无状态完整消息列表：
 
 当前不支持在 Magpie 中调用 Penguin Go 的语音、Embedding、图片生成或视频生成接口。
 
+## 客户端身份与 PenguinHarness
+
+PenguinHarness 开源客户端在模型请求和模型列表请求中自报：
+
+```text
+User-Agent: penguinharness/<VERSION>
+```
+
+公开代码里没有可验证的客户端证书或客户端签名；OpenRouter、TokenDance 等网关的应用归因请求头也不适用于 Penguin Go。因此“客户端是谁”主要是服务端读取自报请求头，而不是一个不可伪造的认证凭据。
+
+本插件不伪装 PenguinHarness，而是发送自己的 `User-Agent: magpie-plugin-penguingo/<VERSION>`。实测当前 Penguin Go 的 MMSP `/api/v1/models` 和 `/api/v1/stream` 在该标识下正常返回，并未被 UA 硬拦。如果未来服务端明确限制第三方客户端，请向 Penguin Go 申请白名单或使用官方客户端，而不是伪造客户端身份。
+
 ## 余额与签到
 
 余额来自 `GET /api/me/balance`，签到状态来自 `/api/me/shell`，领取使用 `POST /api/me/daily-checkin`。账本单位除以 `1e12` 后以人民币展示。

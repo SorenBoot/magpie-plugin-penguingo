@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto"
 export const SITE = "https://go.penguin.ooo"
 export const MMSP_BASE = `${SITE}/api/v1`
 export const PROVIDER = "penguingo"
+export const USER_AGENT = "magpie-plugin-penguingo/0.1.1"
 
 const CHAT_MODEL_EXCLUDES = [
   /(?:^|[-.])asr$/i,
@@ -112,6 +113,7 @@ function mergeSetCookie(cookie, response) {
 async function requestJson(url, { cookie, csrf, apiKey, method = "GET", body, signal, headers } = {}) {
   const requestHeaders = new Headers(headers)
   requestHeaders.set("accept", "application/json")
+  requestHeaders.set("user-agent", USER_AGENT)
   if (apiKey) requestHeaders.set("authorization", `Bearer ${apiKey}`)
   if (cookie) requestHeaders.set("cookie", cookie)
   if (csrf) requestHeaders.set("x-csrf-token", csrf)
