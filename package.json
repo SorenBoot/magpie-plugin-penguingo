@@ -1,0 +1,50 @@
+{
+  "name": "magpie-plugin-penguingo",
+  "version": "0.1.0",
+  "description": "Penguin Go Magpie 插件：MMSP 模型接入、余额查询与每日签到",
+  "type": "module",
+  "main": "./index.mjs",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/SorenBoot/magpie-plugin-penguingo.git"
+  },
+  "homepage": "https://github.com/SorenBoot/magpie-plugin-penguingo#readme",
+  "bugs": {
+    "url": "https://github.com/SorenBoot/magpie-plugin-penguingo/issues"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "files": [
+    "index.mjs",
+    "api.mjs",
+    "mmsp.mjs",
+    "browser.mjs",
+    "README.md",
+    "icon.svg",
+    "LICENSE"
+  ],
+  "keywords": [
+    "magpie",
+    "magpie-plugin",
+    "penguin-go",
+    "penguingo",
+    "mmsp",
+    "openai-responses",
+    "daily-checkin"
+  ],
+  "license": "MIT",
+  "magpie": {
+    "name": "Penguin Go",
+    "summary": {
+      "zh": "Penguin Go 的 MMSP 模型接入、余额查询与每日签到。",
+      "en": "Penguin Go MMSP models, balance and daily check-in for Magpie."
+    },
+    "icon": "https://raw.githubusercontent.com/SorenBoot/magpie-plugin-penguingo/main/icon.svg",
+    "maxConcurrency": 4,
+    "options": {}
+  }
+}

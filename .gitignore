@@ -1,0 +1,8 @@
+work/
+.local/
+node_modules/
+*.log
+.env
+.env.*
+*.pem
+*.key
