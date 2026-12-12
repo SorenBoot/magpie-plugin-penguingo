@@ -10,6 +10,7 @@ import {
   findOrCreateKey,
   models as listModels,
   modelsFromIds,
+  modelKind,
   overview,
   shell,
   balance,
@@ -18,6 +19,8 @@ import {
 } from "./api.mjs"
 import { openBrowserSession } from "./browser.mjs"
 import { responsesResponse, toMmspRequest } from "./mmsp.mjs"
+import { chatResponse, toMmspChatRequest } from "./chat.mjs"
+import { imageResponse, toMmspImageRequest } from "./images.mjs"
 
 const ICON = `data:image/svg+xml;base64,${readFileSync(new URL("./icon.svg", import.meta.url)).toString("base64")}`
 const keyOf = auth => auth?.key ?? auth?.access
@@ -25,12 +28,34 @@ const cookieOf = auth => auth?.cookie ?? auth?.metadata?.cookie
 const csrfOf = auth => auth?.csrfToken ?? auth?.metadata?.csrfToken
 const claims = new Map()
 
-function errorResponse(message, status = 400, code = "invalid_request") {
+function errorResponse(message, status = 400, code = "invalid_request", param) {
   const type = status === 401 ? "authentication_error" : status === 404 ? "not_found_error" : "invalid_request_error"
-  return new Response(JSON.stringify({ error: { type, code, message } }), {
+  return new Response(JSON.stringify({ error: { type, code, message, ...(param ? { param } : {}) } }), {
     status,
     headers: { "content-type": "application/json" },
   })
+}
+
+function assertTextModel(model) {
+  const id = String(model ?? "").replace(/^penguingo\//, "")
+  if (modelKind(id) !== "text") {
+    throw Object.assign(new Error(`模型 ${id} 不是文本对话模型，不能通过 Responses 或 Chat Completions 调用`), {
+      status: 400,
+      code: "unsupported_model_type",
+      param: "model",
+    })
+  }
+}
+
+function assertImageModel(model) {
+  const id = String(model ?? "").replace(/^penguingo\//, "")
+  if (modelKind(id) !== "image") {
+    throw Object.assign(new Error(`模型 ${id} 不是生图模型`), {
+      status: 400,
+      code: "unsupported_model_type",
+      param: "model",
+    })
+  }
 }
 
 function accountOf(auth, sessionData) {
@@ -238,6 +263,17 @@ export const PenguinGoPlugin = async (input = {}, options = {}) => {
     async loader(getAuth) {
       const initial = await getAuth()
       if (!keyOf(initial)) return {}
+      const sendMmsp = (key, body, signal) => fetch(`${apiBase}/stream`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${key}`,
+          "content-type": "application/json",
+          accept: "text/event-stream",
+          "user-agent": USER_AGENT,
+        },
+        body: JSON.stringify(body),
+        signal,
+      })
       return {
         baseURL: apiBase,
         apiKey: keyOf(initial),
@@ -268,24 +304,54 @@ export const PenguinGoPlugin = async (input = {}, options = {}) => {
             }
             let mmsp
             try {
+              assertTextModel(payload.model)
               mmsp = toMmspRequest(payload, request.headers)
             } catch (error) {
-              return errorResponse(error.message)
+              return errorResponse(error.message, error.status ?? 400, error.code ?? "invalid_request", error.param)
             }
-            const upstream = await fetch(`${apiBase}/stream`, {
-              method: "POST",
-              headers: {
-                authorization: `Bearer ${key}`,
-                "content-type": "application/json",
-                accept: "text/event-stream",
-                "user-agent": USER_AGENT,
-              },
-              body: JSON.stringify(mmsp),
-              signal: request.signal,
-            })
+            const upstream = await sendMmsp(key, mmsp, request.signal)
             return responsesResponse(upstream, { model: mmsp.model, stream: payload.stream !== false })
           }
-          return errorResponse("Penguin Go 插件只提供 /responses 和 /models", 404, "not_found")
+          if (request.method === "POST" && /\/chat\/completions\/?$/.test(url.pathname)) {
+            let payload
+            try {
+              payload = await request.json()
+            } catch {
+              return errorResponse("Penguin Go 请求体不是 JSON")
+            }
+            let mmsp
+            try {
+              assertTextModel(payload.model)
+              mmsp = toMmspChatRequest(payload, request.headers)
+            } catch (error) {
+              return errorResponse(error.message, error.status ?? 400, error.code ?? "invalid_request", error.param)
+            }
+            const upstream = await sendMmsp(key, mmsp, request.signal)
+            return chatResponse(upstream, {
+              model: mmsp.model,
+              stream: payload.stream !== false,
+              includeUsage: payload.stream_options?.include_usage === true,
+              signal: request.signal,
+            })
+          }
+          if (request.method === "POST" && /\/images\/generations\/?$/.test(url.pathname)) {
+            let payload
+            try {
+              payload = await request.json()
+            } catch {
+              return errorResponse("Penguin Go 请求体不是 JSON")
+            }
+            let mmsp
+            try {
+              assertImageModel(payload.model)
+              mmsp = toMmspImageRequest(payload)
+            } catch (error) {
+              return errorResponse(error.message, error.status ?? 400, error.code ?? "invalid_request", error.param)
+            }
+            const upstream = await sendMmsp(key, mmsp, request.signal)
+            return imageResponse(upstream, { outputFormat: payload.output_format ?? "png" })
+          }
+          return errorResponse("Penguin Go 插件只提供 /responses、/chat/completions、/images/generations 和 /models", 404, "not_found")
         },
       }
     },

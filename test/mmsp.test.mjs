@@ -128,3 +128,18 @@ test("非流式 Responses 返回完整 response 对象", async () => {
   assert.equal(payload.status, "completed")
   assert.equal(payload.output[0].content[0].text, "OK")
 })
+
+test("取消 Responses 流时会取消正在读取的 MMSP 上游", async () => {
+  let finishCancel
+  const cancelled = new Promise(resolve => { finishCancel = resolve })
+  const source = new ReadableStream({
+    cancel() { finishCancel() },
+  })
+  const response = await responsesResponse(new Response(source), { model: "deepseek-flash", stream: true })
+  const reader = response.body.getReader()
+  await reader.read()
+  const pending = reader.read()
+  await reader.cancel()
+  await pending
+  await cancelled
+})

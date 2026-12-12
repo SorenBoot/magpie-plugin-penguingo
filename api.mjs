@@ -3,18 +3,7 @@ import { randomUUID } from "node:crypto"
 export const SITE = "https://go.penguin.ooo"
 export const MMSP_BASE = `${SITE}/api/v1`
 export const PROVIDER = "penguingo"
-export const USER_AGENT = "magpie-plugin-penguingo/0.1.1"
-
-const CHAT_MODEL_EXCLUDES = [
-  /(?:^|[-.])asr$/i,
-  /(?:^|[-.])tts$/i,
-  /(?:^|[-.])search$/i,
-  /(?:^|[-.])fetch$/i,
-  /embedding/i,
-  /^gemini-nano-banana/i,
-  /(?:^|[-.])image$/i,
-  /^gemini-omni/i,
-]
+export const USER_AGENT = "magpie-plugin-penguingo/0.2.0"
 
 const MODEL_NAMES = {
   "deepseek-flash": "DeepSeek Flash",
@@ -34,6 +23,21 @@ const REASONING = {
   gemini: ["low", "medium", "high", "xhigh"],
 }
 
+const MODEL_SPECS = {
+  "deepseek-flash": { context: 1048576, output: 393216, input: ["text", "image"], levels: REASONING.deepseek },
+  "deepseek-v4-pro": { context: 1048576, output: 393216, input: ["text"], levels: REASONING.deepseek },
+  "gemini-3.1-flash-lite": { context: 1048576, output: 65536, input: ["text", "image"], levels: REASONING.gemini },
+  "gemini-3.1-pro-preview": { context: 1048576, output: 65536, input: ["text", "image"], levels: REASONING.gemini },
+  "gemini-3.5-flash": { context: 1048576, output: 65536, input: ["text", "image"], levels: REASONING.gemini },
+  "gemini-3.5-flash-lite": { context: 1048576, output: 65536, input: ["text", "image"], levels: REASONING.gemini },
+  "gemini-3.6-flash": { context: 1048576, output: 65536, input: ["text", "image"], levels: REASONING.gemini },
+  "gemini-3.8-flash": { context: 1048576, output: 65536, input: ["text", "image"], levels: REASONING.gemini },
+  "gemini-4-argon": { context: 1048576, output: 65536, input: ["text", "image"], levels: REASONING.gemini },
+  "gemini-4-hydrogen": { context: 1048576, output: 65536, input: ["text", "image"], levels: REASONING.gemini },
+}
+
+const UNAVAILABLE_WEB_TAG = "搜索/抓取·待接入"
+
 export class SiteError extends Error {
   constructor(message, status, code) {
     super(message)
@@ -43,8 +47,20 @@ export class SiteError extends Error {
   }
 }
 
+export function modelKind(id) {
+  if (/(?:^|[-.])asr$/i.test(id)) return "asr"
+  if (/(?:^|[-.])tts$/i.test(id)) return "tts"
+  if (/embedding/i.test(id)) return "embedding"
+  if (/^gemini-nano-banana/i.test(id) || /^imagen(?:[-.]|$)/i.test(id) || /^(?:gpt-)?image(?:[-.]|$)/i.test(id) || /(?:^|[-.])image(?:[-.]|$)/i.test(id)) return "image"
+  if (/^gemini-omni(?:[-.]|$)/i.test(id)) return "video"
+  if (/(?:^|[-.])video$/i.test(id)) return "video"
+  if (/(?:^|[-.])search$/i.test(id)) return "search"
+  if (/(?:^|[-.])fetch$/i.test(id)) return "fetch"
+  return "text"
+}
+
 export function isChatModel(id) {
-  return !CHAT_MODEL_EXCLUDES.some(pattern => pattern.test(id))
+  return modelKind(id) === "text"
 }
 
 export function modelName(id) {
@@ -52,21 +68,40 @@ export function modelName(id) {
 }
 
 export function modelEntry(id, baseUrl) {
-  const levels = id.startsWith("deepseek-") ? REASONING.deepseek : REASONING.gemini
-  return {
+  const kind = modelKind(id)
+  const spec = MODEL_SPECS[id]
+  const model = {
     id,
     name: modelName(id),
-    api: { id, url: baseUrl, npm: "@ai-sdk/openai" },
-    limit: { context: 1048576, output: 65536 },
+    api: { id, url: baseUrl, npm: "@ai-sdk/openai-compatible" },
+    limit: { context: 0, output: 0 },
+    modalities: { input: ["text"], output: ["text"] },
+  }
+  if (kind === "image") return { ...model, modalities: { input: ["text"], output: ["image"] }, tool_call: false }
+  if (kind === "tts") return { ...model, modalities: { input: ["text"], output: ["audio"] }, tool_call: false }
+  if (kind === "asr") return { ...model, modalities: { input: ["audio"], output: ["text"] }, tool_call: false }
+  if (kind === "embedding") return { ...model, modalities: { input: ["text"], output: ["embedding"] }, tool_call: false }
+  if (kind === "video") return { ...model, modalities: { input: ["text"], output: ["video"] }, tool_call: false }
+  if (kind === "search" || kind === "fetch") {
+    return { ...model, tag: UNAVAILABLE_WEB_TAG, tool_call: false }
+  }
+  if (!spec) {
+    return { ...model, api: { ...model.api, npm: "@ai-sdk/openai" }, also: ["@ai-sdk/openai-compatible"] }
+  }
+  return {
+    ...model,
+    api: { ...model.api, npm: "@ai-sdk/openai" },
+    also: ["@ai-sdk/openai-compatible"],
+    limit: { context: spec.context, output: spec.output },
     reasoning: true,
-    variants: Object.fromEntries(levels.map(level => [level, { reasoningEffort: level }])),
+    variants: Object.fromEntries(spec.levels.map(level => [level, { reasoningEffort: level }])),
     tool_call: true,
-    modalities: { input: ["text", "image"] },
+    modalities: { input: spec.input, output: ["text"] },
   }
 }
 
 export function modelsFromIds(ids, baseUrl) {
-  return Object.fromEntries(ids.filter(isChatModel).map(id => [id, modelEntry(id, baseUrl)]))
+  return Object.fromEntries(ids.map(id => [id, modelEntry(id, baseUrl)]))
 }
 
 export function defaultModels(baseUrl) {
@@ -173,7 +208,9 @@ export async function balance(site, cookie, signal) {
 
 export async function models(apiUrl, apiKey, signal) {
   const { payload } = await requestJson(`${apiUrl}/models`, { apiKey, signal })
-  if (!Array.isArray(payload?.data)) throw new SiteError("Penguin Go 模型目录格式异常", 502)
+  if (!Array.isArray(payload?.data) || !payload.data.every(item => typeof item?.id === "string" && item.id)) {
+    throw new SiteError("Penguin Go 模型目录格式异常", 502)
+  }
   return payload.data
 }
 

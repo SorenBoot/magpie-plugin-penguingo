@@ -27,7 +27,7 @@ function imageItem(part) {
   return {
     type: "inline_data.done",
     mime_type: mime,
-    data: Buffer.from(imageUrl.slice(comma + 1), header.endsWith(";base64") ? "base64" : "utf8"),
+    data: Buffer.from(imageUrl.slice(comma + 1), header.endsWith(";base64") ? "base64" : "utf8").toString("base64"),
   }
 }
 
@@ -168,6 +168,7 @@ export function toMmspRequest(body, requestHeaders = new Headers()) {
           name: item.name,
           arguments: normalizedArguments(item.arguments),
           tool_call_id: item.call_id ?? item.id ?? `call_${randomUUID()}`,
+          ...(item.fidelity ? { fidelity: item.fidelity } : {}),
         })
         continue
       }
@@ -575,56 +576,112 @@ class ResponsesEmitter {
   }
 }
 
-export async function* sseData(body) {
-  const reader = body.getReader()
+export async function* mmspEvents(body, signal) {
+  const reader = body?.getReader()
+  if (!reader) throw new Error("Penguin Go 没有返回 MMSP 事件流")
   const decoder = new TextDecoder()
   let buffer = ""
-  while (true) {
-    const { value, done } = await reader.read()
-    if (done) break
-    buffer += decoder.decode(value, { stream: true }).replaceAll("\r\n", "\n")
-    let at
-    while ((at = buffer.indexOf("\n\n")) >= 0) {
-      const block = buffer.slice(0, at)
-      buffer = buffer.slice(at + 2)
-      for (const line of block.split("\n")) {
-        if (!line.startsWith("data:")) continue
-        yield line.slice(5).trimStart()
+  let data = []
+  let stopped = false
+  const processLine = line => {
+    if (line === "") {
+      if (!data.length) return undefined
+      const raw = data.join("\n")
+      data = []
+      if (raw === "[DONE]") {
+        if (!stopped) throw new Error("Penguin Go MMSP 流在 stop 事件前结束")
+        return { done: true }
+      }
+      let event
+      try {
+        event = JSON.parse(raw)
+      } catch {
+        throw new Error("Penguin Go 返回了无效的 MMSP 事件")
+      }
+      if (event?.error) {
+        const detail = event.error
+        throw Object.assign(new Error(detail.message ?? "Penguin Go MMSP 请求失败"), {
+          status: detail.status ?? 502,
+          type: detail.type,
+          code: detail.code,
+          param: detail.param,
+        })
+      }
+      if (stopped) throw new Error("Penguin Go MMSP stop 事件后仍返回数据")
+      if (event?.event_type === "stop") stopped = true
+      if (event?.event_type !== "delta" && event?.event_type !== "stop") {
+        throw new Error("Penguin Go 返回了未知的 MMSP 事件类型")
+      }
+      if (!Array.isArray(event.content_items)) throw new Error("Penguin Go MMSP 事件缺少 content_items")
+      return { event }
+    }
+    if (line.startsWith(":")) return undefined
+    if (line.startsWith("data:")) data.push(line.slice(5).replace(/^ /, ""))
+    return undefined
+  }
+  const abort = () => { void reader.cancel(signal.reason).catch(() => {}) }
+  signal?.throwIfAborted()
+  signal?.addEventListener("abort", abort, { once: true })
+  try {
+    while (true) {
+      signal?.throwIfAborted()
+      const { value, done } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      let newline
+      while ((newline = buffer.indexOf("\n")) >= 0) {
+        let line = buffer.slice(0, newline)
+        buffer = buffer.slice(newline + 1)
+        if (line.endsWith("\r")) line = line.slice(0, -1)
+        const result = processLine(line)
+        if (!result) continue
+        if (result.done) return
+        yield result.event
       }
     }
+    buffer += decoder.decode()
+    if (buffer) {
+      const result = processLine(buffer.endsWith("\r") ? buffer.slice(0, -1) : buffer)
+      buffer = ""
+      if (result?.event) yield result.event
+      if (result?.done) return
+    }
+    if (data.length) {
+      const result = processLine("")
+      if (result?.event) yield result.event
+      if (result?.done) return
+    }
+    if (!stopped) throw new Error("Penguin Go MMSP 流在 stop 事件前结束")
+  } finally {
+    signal?.removeEventListener("abort", abort)
+    try {
+      await reader.cancel()
+    } catch {}
   }
-  buffer += decoder.decode().replaceAll("\r\n", "\n")
-  for (const line of buffer.split("\n")) {
-    if (line.startsWith("data:")) yield line.slice(5).trimStart()
+}
+
+export async function upstreamErrorResponse(upstream) {
+  const text = await upstream.text().catch(() => "")
+  let payload
+  try {
+    payload = text ? JSON.parse(text) : {}
+  } catch {
+    payload = { error: { type: "upstream_error", message: text || `Penguin Go HTTP ${upstream.status}` } }
   }
+  return new Response(JSON.stringify(payload?.error ? payload : { error: payload }), {
+    status: upstream.status,
+    headers: { "content-type": "application/json" },
+  })
 }
 
 export async function responsesResponse(upstream, { model, stream = true } = {}) {
   if (!upstream.ok) {
-    const text = await upstream.text().catch(() => "")
-    let error
-    try {
-      const payload = JSON.parse(text)
-      error = payload?.error ?? payload
-    } catch {
-      error = { message: text || `Penguin Go HTTP ${upstream.status}` }
-    }
-    return new Response(JSON.stringify({ error }), {
-      status: upstream.status,
-      headers: { "content-type": "application/json" },
-    })
+    return upstreamErrorResponse(upstream)
   }
 
   const emitter = new ResponsesEmitter(model)
   if (!stream) {
-    for await (const data of sseData(upstream.body)) {
-      if (data === "[DONE]") break
-      let event
-      try {
-        event = JSON.parse(data)
-      } catch {
-        continue
-      }
+    for await (const event of mmspEvents(upstream.body)) {
       emitter.feed(event)
     }
     if (!emitter.finished) emitter.finish()
@@ -641,6 +698,7 @@ export async function responsesResponse(upstream, { model, stream = true } = {})
   }
 
   const encoder = new TextEncoder()
+  const abort = new AbortController()
   let closed = false
   const body = new ReadableStream({
     async start(controller) {
@@ -649,31 +707,25 @@ export async function responsesResponse(upstream, { model, stream = true } = {})
       }
       send(emitter.start())
       try {
-        for await (const data of sseData(upstream.body)) {
-          if (data === "[DONE]") {
-            send(emitter.finish())
-            break
-          }
-          let event
-          try {
-            event = JSON.parse(data)
-          } catch {
-            continue
-          }
+        for await (const event of mmspEvents(upstream.body, abort.signal)) {
           send(emitter.feed(event))
         }
         if (!emitter.finished) send(emitter.finish())
-        closed = true
-        controller.close()
+        if (!closed) {
+          closed = true
+          controller.close()
+        }
       } catch (error) {
         send(emitter.fail(error))
-        closed = true
-        controller.close()
+        if (!closed) {
+          closed = true
+          controller.close()
+        }
       }
     },
     cancel() {
       closed = true
-      upstream.body?.cancel().catch(() => {})
+      abort.abort()
     },
   })
 

@@ -5,13 +5,14 @@ import { PenguinGoPlugin } from "../index.mjs"
 import { findOrCreateKey, overview } from "../api.mjs"
 
 const DAY = new Date(Date.now() + 8 * 60 * 60 * 1000).toISOString().slice(0, 10)
+const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=="
 
 async function fixture(t) {
   const calls = []
   const state = {
     claimed: false,
     key: "sk-test",
-    modelIds: ["deepseek-flash", "gemini-4-hydrogen", "deepseek-asr"],
+    modelIds: ["deepseek-flash", "gemini-4-hydrogen", "deepseek-asr", "gemini-nano-banana-3"],
     apiKeys: [{ id: 11, copyable: true }],
   }
   const server = createServer(async (request, response) => {
@@ -38,7 +39,12 @@ async function fixture(t) {
     if (url.pathname === "/api/v1/stream") {
       if (request.headers.authorization !== `Bearer ${state.key}`) return json({ error: "invalid key" }, 401)
       const hasTool = body?.config?.tools?.length
-      const items = hasTool
+      const items = body?.config?.image_config
+        ? [
+            { event_type: "delta", content_items: [{ type: "inline_data.done", mime_type: "image/png", data: PNG }] },
+            { event_type: "stop", content_items: [], usage_metadata: { prompt_tokens: 3, response_tokens: 4 }, finish_reason: "stop" },
+          ]
+        : hasTool
         ? [
             { event_type: "delta", content_items: [{ type: "tool_call.done", name: "get_weather", arguments: "{\"city\":\"Beijing\"}", tool_call_id: "call_1" }] },
             { event_type: "stop", content_items: [], usage_metadata: { prompt_tokens: 4, response_tokens: 5 }, finish_reason: "stop" },
@@ -135,6 +141,61 @@ test("API Key 登录、模型目录和 Responses 文本流", async t => {
   assert.match(text, /event: response\.output_text\.done/)
   assert.match(text, /"text":"OK"/)
   assert.equal((await f.plugin.provider.models({ models: {} }, { auth }))["deepseek-flash"].api.npm, "@ai-sdk/openai")
+})
+
+test("Chat Completions 与 Images 路由都转发到 MMSP", async t => {
+  const f = await fixture(t)
+  const auth = { type: "api", key: "sk-test" }
+  const loader = await f.plugin.auth.loader(async () => auth)
+  const unsupportedImageModel = await loader.fetch(`${f.origin}/api/v1/images/generations`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ model: "gemini-4-hydrogen", prompt: "draw" }),
+  })
+  assert.equal(unsupportedImageModel.status, 400)
+  assert.equal((await unsupportedImageModel.json()).error.code, "unsupported_model_type")
+  const unsupported = await loader.fetch(`${f.origin}/api/v1/chat/completions`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ model: "gemini-nano-banana-3", messages: [{ role: "user", content: "draw" }] }),
+  })
+  assert.equal(unsupported.status, 400)
+  assert.equal((await unsupported.json()).error.code, "unsupported_model_type")
+  const chat = await loader.fetch(`${f.origin}/api/v1/chat/completions`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      model: "deepseek-flash",
+      messages: [{ role: "user", content: "hi" }],
+      temperature: 0.4,
+      stream: true,
+      stream_options: { include_usage: true },
+    }),
+  })
+  const chatText = await chat.text()
+  assert.equal(chat.status, 200)
+  assert.match(chatText, /"object":"chat\.completion\.chunk"/)
+  assert.match(chatText, /"content":"OK"/)
+  assert.match(chatText, /"usage"/)
+  const chatRequest = f.calls.findLast(call => call.path === "/api/v1/stream")
+  assert.equal(chatRequest.body.config.temperature, 0.4)
+  assert.equal(chatRequest.body.model, "deepseek-flash")
+
+  const image = await loader.fetch(`${f.origin}/api/v1/images/generations`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ model: "gemini-nano-banana-3", prompt: "a penguin", size: "1024x1024" }),
+  })
+  const imageBody = await image.json()
+  assert.equal(image.status, 200)
+  assert.equal(imageBody.data[0].b64_json, PNG)
+  assert.deepEqual(imageBody.usage, { input_tokens: 3, output_tokens: 4, total_tokens: 7 })
+  const imageRequest = f.calls.findLast(call => call.path === "/api/v1/stream")
+  assert.deepEqual(imageRequest.body.config.image_config, { aspect_ratio: "1:1", resolution: "1K" })
+
+  const models = await f.plugin.provider.models({ models: {} }, { auth })
+  assert.ok(models["deepseek-asr"])
+  assert.deepEqual(models["gemini-nano-banana-3"].modalities, { input: ["text"], output: ["image"] })
 })
 
 test("Responses 工具调用保留 call_id", async t => {
